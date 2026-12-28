@@ -28,7 +28,7 @@ if [ ! -f ".env" ]; then
   cp .env.example .env
   echo ""
   echo "Created .env from .env.example."
-  echo "IMPORTANT: Edit .env and fill in API_ID, API_HASH, BOT_TOKEN, and MONGO_DB."
+  echo "IMPORTANT: Edit .env and fill in API_ID, API_HASH, and BOT_TOKEN."
 else
   echo ".env already exists; keeping your existing values."
 fi
@@ -41,4 +41,4 @@ echo "Next steps:"
 echo "  1. Edit .env with your credentials:   nano .env"
 echo "  2. Start the bot (with wake-lock):    ./run.sh"
 echo ""
-echo "Tip: Use free MongoDB Atlas (cloud.mongodb.com) for MONGO_DB on Android."
+echo "Note: Settings are saved locally in bot_data.db (tiny SQLite file, no MongoDB needed)."

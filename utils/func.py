@@ -7,11 +7,13 @@ import json
 import logging
 import os
 import re
+import sqlite3
+import threading
 import time
 from datetime import datetime
+from types import SimpleNamespace
 
-from motor.motor_asyncio import AsyncIOMotorClient
-from config import MONGO_DB as MONGO_URI, DB_NAME
+from config import DATA_DB_PATH
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -20,9 +22,86 @@ PUBLIC_LINK_PATTERN = re.compile(r"(https?://)?(t\.me|telegram\.me)/([^/]+)(/(\d
 PRIVATE_LINK_PATTERN = re.compile(r"(https?://)?(t\.me|telegram\.me)/c/(\d+)(/(\d+))?")
 VIDEO_EXTENSIONS = {"mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "mpeg", "mpg", "3gp"}
 
-mongo_client = AsyncIOMotorClient(MONGO_URI) if MONGO_URI else None
-db = mongo_client[DB_NAME] if mongo_client is not None else None
-users_collection = db["users"] if db is not None else None
+
+class _LocalUsersCollection:
+    """Tiny local SQLite store keeping only user settings and encrypted session strings (~KB)."""
+
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        self._init_db()
+
+    def _connect(self):
+        return sqlite3.connect(self.db_path, timeout=10)
+
+    def _init_db(self):
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id INTEGER PRIMARY KEY,
+                    data TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    def _normalize_id(self, query: dict) -> int:
+        return int(query["user_id"])
+
+    async def find_one(self, query: dict):
+        uid = self._normalize_id(query)
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT data FROM users WHERE user_id = ?", (uid,)).fetchone()
+        if not row:
+            return None
+        doc = json.loads(row[0])
+        doc["user_id"] = uid
+        return doc
+
+    async def update_one(self, query: dict, update: dict, upsert: bool = False):
+        uid = self._normalize_id(query)
+        modified = 0
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT data FROM users WHERE user_id = ?", (uid,)).fetchone()
+            if row is None:
+                if not upsert:
+                    return SimpleNamespace(modified_count=0)
+                doc = {"user_id": uid}
+                existed = False
+            else:
+                doc = json.loads(row[0])
+                doc["user_id"] = uid
+                existed = True
+
+            for key, value in update.get("$set", {}).items():
+                if doc.get(key) != value:
+                    doc[key] = value
+                    modified = 1
+
+            for key in update.get("$unset", {}).keys():
+                if key in doc:
+                    doc.pop(key, None)
+                    modified = 1
+
+            if modified or not existed:
+                payload = json.dumps(doc, default=str)
+                conn.execute(
+                    "INSERT INTO users (user_id, data) VALUES (?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data",
+                    (uid, payload),
+                )
+                conn.commit()
+                if not existed:
+                    modified = 1
+
+        return SimpleNamespace(modified_count=modified)
+
+
+users_collection = _LocalUsersCollection(DATA_DB_PATH)
 
 
 def is_private_link(link):

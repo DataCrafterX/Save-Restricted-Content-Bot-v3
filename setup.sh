@@ -43,7 +43,7 @@ if [ ! -f ".env" ]; then
   cp .env.example .env
   echo ""
   echo "Created .env from .env.example."
-  echo "IMPORTANT: Edit .env and fill in API_ID, API_HASH, BOT_TOKEN, and MONGO_DB."
+  echo "IMPORTANT: Edit .env and fill in API_ID, API_HASH, and BOT_TOKEN."
 else
   echo ".env already exists; keeping your existing values."
 fi

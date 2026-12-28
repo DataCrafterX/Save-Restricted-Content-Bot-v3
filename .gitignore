@@ -7,8 +7,12 @@
 *.session
 *.session-journal
 
-# Runtime state & temporary files
+# Runtime state, local DB & temporary files
 active_users.json
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.jpg
 *.jpeg
 *.png

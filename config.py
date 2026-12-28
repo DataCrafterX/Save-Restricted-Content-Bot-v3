@@ -42,12 +42,11 @@ def _clean_cookies(value):
     return str(value).strip() if lines else ""
 
 
-# ─── BOT / DATABASE CONFIG ──────────────────────────────────────────────────────
+# ─── BOT / LOCAL DATABASE CONFIG ────────────────────────────────────────────────
 API_ID = _parse_int(os.getenv("API_ID", ""))
 API_HASH = os.getenv("API_HASH", "").strip()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-MONGO_DB = os.getenv("MONGO_DB", "").strip()
-DB_NAME = os.getenv("DB_NAME", "telegram_downloader").strip() or "telegram_downloader"
+DATA_DB_PATH = os.getenv("DATA_DB_PATH", "bot_data.db").strip() or "bot_data.db"
 
 # ─── PERSONAL / OPTIONAL CONFIG ─────────────────────────────────────────────────
 BOT_NAME = os.getenv("BOT_NAME", "Save Restricted Content Bot").strip() or "Save Restricted Content Bot"
@@ -57,7 +56,7 @@ LOG_GROUP = _parse_int(os.getenv("LOG_GROUP", ""), default=None)  # optional; ne
 MAX_BATCH_LIMIT = _parse_int(os.getenv("MAX_BATCH_LIMIT", "500"), default=500)
 
 # ─── SECURITY KEYS ──────────────────────────────────────────────────────────────
-# Used to encrypt/decrypt Telegram user sessions stored in MongoDB.
+# Used to encrypt/decrypt Telegram user sessions stored locally in SQLite.
 # Change these in your .env file before logging in for the first time.
 MASTER_KEY = os.getenv("MASTER_KEY", "gK8HzLfT9QpViJcYeB5wRa3DmN7P2xUq")
 IV_KEY = os.getenv("IV_KEY", "s7Yx5CpVmE3F")
@@ -76,8 +75,6 @@ def validate_config():
         missing.append("API_HASH (from https://my.telegram.org)")
     if not BOT_TOKEN:
         missing.append("BOT_TOKEN (from @BotFather)")
-    if not MONGO_DB:
-        missing.append("MONGO_DB (MongoDB connection URI)")
 
     if missing:
         print("Missing or invalid required environment variables in .env:")

@@ -5,8 +5,6 @@ aiofiles
 pyrofork
 aiohttp
 telethon-tgcrypto
-motor
-pymongo
 pytz
 tgcrypto
 mutagen
