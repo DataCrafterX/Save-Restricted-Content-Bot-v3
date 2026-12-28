@@ -1,0 +1,32 @@
+# Secrets & local configuration
+.env
+.env.*
+!.env.example
+
+# Telegram session files
+*.session
+*.session-journal
+
+# Runtime state & temporary files
+active_users.json
+*.jpg
+*.jpeg
+*.png
+*.mp4
+*.mkv
+*.mp3
+*.part*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# OS / Editors
+.DS_Store
+.vscode/
+.idea/

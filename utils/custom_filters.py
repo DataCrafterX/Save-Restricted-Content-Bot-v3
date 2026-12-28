@@ -7,8 +7,9 @@ from pyrogram import filters
 user_steps = {}
 
 def login_filter_func(_, __, message):
-    user_id = message.from_user.id
-    return user_id in user_steps
+    if not message.from_user:
+        return False
+    return message.from_user.id in user_steps
 
 login_in_progress = filters.create(login_filter_func)
 

@@ -1,0 +1,14 @@
+telethon
+python-dotenv
+devgagantools
+aiofiles
+pyrofork
+aiohttp
+telethon-tgcrypto
+motor
+pymongo
+pytz
+tgcrypto
+mutagen
+yt-dlp
+requests

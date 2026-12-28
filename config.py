@@ -3,76 +3,85 @@
 # See LICENSE file in the repository root for full license text.
 
 import os
+import sys
 from dotenv import load_dotenv
+
 load_dotenv()
 
-# ════════════════════════════════════════════════════════════════════════════════
-# ░ CONFIGURATION SETTINGS
-# ════════════════════════════════════════════════════════════════════════════════
 
-# VPS --- FILL COOKIES 🍪 in """ ... """ 
-INST_COOKIES = """
-# write up here insta cookies
-"""
+def _parse_int(value, default=None):
+    if value is None:
+        return default
+    value = str(value).strip()
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
 
-YTUB_COOKIES = """
-# write here yt cookies
-"""
+
+def _parse_int_list(value):
+    ids = []
+    if not value:
+        return ids
+    for item in str(value).replace(",", " ").split():
+        parsed = _parse_int(item)
+        if parsed is not None:
+            ids.append(parsed)
+    return ids
+
+
+def _clean_cookies(value):
+    if not value:
+        return ""
+    lines = [
+        line for line in str(value).splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    return str(value).strip() if lines else ""
+
 
 # ─── BOT / DATABASE CONFIG ──────────────────────────────────────────────────────
-API_ID       = os.getenv("API_ID", "")
-API_HASH     = os.getenv("API_HASH", "")
-BOT_TOKEN    = os.getenv("BOT_TOKEN", "")
-MONGO_DB     = os.getenv("MONGO_DB", "")
-DB_NAME      = os.getenv("DB_NAME", "telegram_downloader")
+API_ID = _parse_int(os.getenv("API_ID", ""))
+API_HASH = os.getenv("API_HASH", "").strip()
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+MONGO_DB = os.getenv("MONGO_DB", "").strip()
+DB_NAME = os.getenv("DB_NAME", "telegram_downloader").strip() or "telegram_downloader"
 
-# ─── OWNER / CONTROL SETTINGS ───────────────────────────────────────────────────
-OWNER_ID     = list(map(int, os.getenv("OWNER_ID", "").split()))  # space-separated list
-STRING       = os.getenv("STRING", None)  # optional session string
-LOG_GROUP    = int(os.getenv("LOG_GROUP", "-1001234456"))
-FORCE_SUB    = int(os.getenv("FORCE_SUB", "-10012345567"))
+# ─── PERSONAL / OPTIONAL CONFIG ─────────────────────────────────────────────────
+BOT_NAME = os.getenv("BOT_NAME", "Save Restricted Content Bot").strip() or "Save Restricted Content Bot"
+OWNER_ID = _parse_int_list(os.getenv("OWNER_ID", ""))  # optional space-separated user IDs
+STRING = os.getenv("STRING", "").strip() or None  # optional premium user session string for >2GB uploads
+LOG_GROUP = _parse_int(os.getenv("LOG_GROUP", ""), default=None)  # optional; needed only if STRING is used for >2GB uploads
+MAX_BATCH_LIMIT = _parse_int(os.getenv("MAX_BATCH_LIMIT", "500"), default=500)
 
 # ─── SECURITY KEYS ──────────────────────────────────────────────────────────────
-MASTER_KEY   = os.getenv("MASTER_KEY", "gK8HzLfT9QpViJcYeB5wRa3DmN7P2xUq")  # session encryption
-IV_KEY       = os.getenv("IV_KEY", "s7Yx5CpVmE3F")  # decryption key
+# Used to encrypt/decrypt Telegram user sessions stored in MongoDB.
+# Change these in your .env file before logging in for the first time.
+MASTER_KEY = os.getenv("MASTER_KEY", "gK8HzLfT9QpViJcYeB5wRa3DmN7P2xUq")
+IV_KEY = os.getenv("IV_KEY", "s7Yx5CpVmE3F")
 
-# ─── COOKIES HANDLING ───────────────────────────────────────────────────────────
-YT_COOKIES   = os.getenv("YT_COOKIES", YTUB_COOKIES)
-INSTA_COOKIES = os.getenv("INSTA_COOKIES", INST_COOKIES)
+# ─── COOKIES HANDLING (OPTIONAL, FOR YT-DLP) ────────────────────────────────────
+# You can paste Netscape-format cookies in .env or load from cookie files below.
+YT_COOKIES = _clean_cookies(os.getenv("YT_COOKIES", ""))
+INSTA_COOKIES = _clean_cookies(os.getenv("INSTA_COOKIES", ""))
 
-# ─── USAGE LIMITS ───────────────────────────────────────────────────────────────
-FREEMIUM_LIMIT = int(os.getenv("FREEMIUM_LIMIT", "0"))
-PREMIUM_LIMIT  = int(os.getenv("PREMIUM_LIMIT", "500"))
 
-# ─── UI / LINKS ─────────────────────────────────────────────────────────────────
-JOIN_LINK     = os.getenv("JOIN_LINK", "https://t.me/team_spy_pro")
-ADMIN_CONTACT = os.getenv("ADMIN_CONTACT", "https://t.me/username_of_admin")
+def validate_config():
+    missing = []
+    if not API_ID:
+        missing.append("API_ID (integer from https://my.telegram.org)")
+    if not API_HASH:
+        missing.append("API_HASH (from https://my.telegram.org)")
+    if not BOT_TOKEN:
+        missing.append("BOT_TOKEN (from @BotFather)")
+    if not MONGO_DB:
+        missing.append("MONGO_DB (MongoDB connection URI)")
 
-# ════════════════════════════════════════════════════════════════════════════════
-# ░ PREMIUM PLANS CONFIGURATION
-# ════════════════════════════════════════════════════════════════════════════════
-
-P0 = {
-    "d": {
-        "s": int(os.getenv("PLAN_D_S", 1)),
-        "du": int(os.getenv("PLAN_D_DU", 1)),
-        "u": os.getenv("PLAN_D_U", "days"),
-        "l": os.getenv("PLAN_D_L", "Daily"),
-    },
-    "w": {
-        "s": int(os.getenv("PLAN_W_S", 3)),
-        "du": int(os.getenv("PLAN_W_DU", 1)),
-        "u": os.getenv("PLAN_W_U", "weeks"),
-        "l": os.getenv("PLAN_W_L", "Weekly"),
-    },
-    "m": {
-        "s": int(os.getenv("PLAN_M_S", 5)),
-        "du": int(os.getenv("PLAN_M_DU", 1)),
-        "u": os.getenv("PLAN_M_U", "month"),
-        "l": os.getenv("PLAN_M_L", "Monthly"),
-    },
-}
-
-# ════════════════════════════════════════════════════════════════════════════════
-# ░ DEVGAGAN
-# ════════════════════════════════════════════════════════════════════════════════
+    if missing:
+        print("Missing or invalid required environment variables in .env:")
+        for item in missing:
+            print(f"  - {item}")
+        print("\nCopy .env.example to .env, fill in your values, and run again.")
+        sys.exit(1)
