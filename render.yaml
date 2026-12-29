@@ -2,6 +2,9 @@ services:
   - type: web
     name: save-restricted-content-bot
     runtime: docker
+    repo: https://github.com/DataCrafterX/Save-Restricted-Content-Bot-v3
+    branch: main
+    dockerfilePath: ./Dockerfile
     plan: free
     healthCheckPath: /health
     autoDeploy: true
