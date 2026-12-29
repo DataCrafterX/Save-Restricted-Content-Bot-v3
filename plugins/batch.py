@@ -10,7 +10,7 @@ import time
 from typing import Any, Dict, Optional
 
 from pyrogram import Client, filters
-from config import API_ID, API_HASH, LOG_GROUP, MAX_BATCH_LIMIT, STRING
+from config import API_ID, API_HASH, LOG_GROUP, MAX_BATCH_LIMIT, OWNER_ID, STRING
 import shared_client
 from shared_client import app as X
 from plugins.settings import rename_file
@@ -21,9 +21,11 @@ from utils.func import (
     get_user_data,
     get_user_data_key,
     get_video_metadata,
+    parse_target_chat,
     process_text_with_rules,
     screenshot,
     thumbnail,
+    users_collection,
 )
 
 Z, P, UB, UC = {}, {}, {}, {}
@@ -184,34 +186,55 @@ async def get_msg(c, u, i, d, lt):
         return None
 
 
+def _get_actor_id(m):
+    return m.from_user.id if m.from_user else m.chat.id
+
+
+async def _get_session_owner(uid):
+    """For anonymous channel/group posts (uid < 0), reuse OWNER_ID[0] or the sole logged-in local user."""
+    if int(uid) > 0:
+        return int(uid)
+    if OWNER_ID:
+        return OWNER_ID[0]
+    sole_doc = await users_collection.find_one_with_session()
+    if sole_doc:
+        return int(sole_doc["user_id"])
+    return int(uid)
+
+
 async def get_ubot(uid):
     """Return user's custom bot if configured via /setbot, otherwise fall back to the main bot."""
-    bt = await get_user_data_key(uid, "bot_token", None)
+    owner_uid = await _get_session_owner(uid)
+    bt = await get_user_data_key(uid, "bot_token", None) or (
+        await get_user_data_key(owner_uid, "bot_token", None) if owner_uid != uid else None
+    )
     if not bt:
         return X
-    if uid in UB:
-        return UB[uid]
+    cache_key = owner_uid if owner_uid in UB else uid
+    if cache_key in UB:
+        return UB[cache_key]
     try:
-        bot = Client(f"user_{uid}", bot_token=bt, api_id=API_ID, api_hash=API_HASH)
+        bot = Client(f"user_{owner_uid}", bot_token=bt, api_id=API_ID, api_hash=API_HASH)
         await bot.start()
-        UB[uid] = bot
+        UB[owner_uid] = bot
         return bot
     except Exception as e:
-        print(f"Error starting custom bot for user {uid}: {e}; falling back to main bot.")
+        print(f"Error starting custom bot for user {owner_uid}: {e}; falling back to main bot.")
         return X
 
 
 async def get_uclient(uid):
     """Return user's logged-in Pyrogram client if available, else global userbot, else bot."""
-    if uid in UC:
-        return UC[uid]
-    ud = await get_user_data(uid)
+    owner_uid = await _get_session_owner(uid)
+    if owner_uid in UC:
+        return UC[owner_uid]
+    ud = await get_user_data(owner_uid)
     enc_session = ud.get("session_string") if ud else None
     if enc_session:
         try:
             ss = dcs(enc_session)
             gg = Client(
-                f"{uid}_client",
+                f"{owner_uid}_client",
                 api_id=API_ID,
                 api_hash=API_HASH,
                 device_model="PersonalBot",
@@ -219,11 +242,11 @@ async def get_uclient(uid):
             )
             await gg.start()
             await upd_dlg(gg)
-            UC[uid] = gg
+            UC[owner_uid] = gg
             return gg
         except Exception as e:
             print(f"User client error: {e}")
-    return _get_userbot() or UB.get(uid) or X
+    return _get_userbot() or UB.get(owner_uid) or X
 
 
 async def prog(c, t, C, h, m, st):
@@ -260,24 +283,17 @@ async def prog(c, t, C, h, m, st):
 async def process_msg(c, u, m, d, lt, uid, i):
     f = None
     th = None
-    custom_th = thumbnail(d)
+    settings_uid = await _get_session_owner(uid) if int(d) < 0 else d
+    custom_th = thumbnail(d) or thumbnail(settings_uid)
     try:
+        # Inside a channel/group (d < 0), default upload target is that same channel/group.
         cfg_chat = await get_user_data_key(d, "chat_id", None)
-        tcid = int(d)
-        rtmid = None
-        if cfg_chat:
-            cfg_chat_str = str(cfg_chat)
-            if "/" in cfg_chat_str:
-                parts = cfg_chat_str.split("/", 1)
-                tcid = int(parts[0])
-                rtmid = int(parts[1]) if parts[1].strip().isdigit() else None
-            else:
-                tcid = int(cfg_chat_str)
+        tcid, rtmid = parse_target_chat(cfg_chat, d)
 
         if m.media:
             orig_text = m.caption.markdown if m.caption else ""
-            proc_text = await process_text_with_rules(d, orig_text)
-            user_cap = await get_user_data_key(d, "caption", "")
+            proc_text = await process_text_with_rules(settings_uid, orig_text)
+            user_cap = await get_user_data_key(settings_uid, "caption", "")
             if proc_text and user_cap:
                 ft = f"{proc_text}\n\n{user_cap}"
             elif user_cap:
@@ -309,7 +325,7 @@ async def process_msg(c, u, m, d, lt, uid, i):
                 or (m.audio and m.audio.file_name)
                 or (m.document and m.document.file_name)
             ):
-                f = await rename_file(f, d, p)
+                f = await rename_file(f, settings_uid, p)
 
             fsize_gb = os.path.getsize(f) / (1024 * 1024 * 1024)
             th = custom_th
@@ -467,24 +483,158 @@ async def process_msg(c, u, m, d, lt, uid, i):
                 pass
 
 
+async def _cleanup_status_if_channel(m, status_msg):
+    """Keep channels clean by removing temporary command/status messages after success."""
+    if m.chat.id < 0:
+        for msg in (status_msg, m):
+            try:
+                await msg.delete()
+            except Exception:
+                pass
+
+
+async def _run_single(m, uid, i, d, lt):
+    pt = await m.reply_text("Processing...")
+    ubot = await get_ubot(uid)
+    uc = await get_uclient(uid)
+
+    if is_user_active(uid):
+        await pt.edit("Active task exists. Use /stop first.")
+        Z.pop(uid, None)
+        return
+
+    try:
+        msg = await get_msg(ubot, uc, i, d, lt)
+        if msg:
+            res = await process_msg(ubot, uc, msg, str(m.chat.id), lt, uid, i)
+            if m.chat.id < 0 and ("Done" in res or "Sent" in res):
+                await _cleanup_status_if_channel(m, pt)
+            else:
+                await pt.edit(f"1/1: {res}")
+        else:
+            await pt.edit(
+                "Message not found. For private channels/groups, log in via DM with /login first."
+            )
+    except Exception as e:
+        await pt.edit(f"Error: {str(e)[:80]}")
+    finally:
+        Z.pop(uid, None)
+
+
+async def _run_batch(m, uid, i, sid, n, lt):
+    success = 0
+    pt = await m.reply_text("Processing batch...")
+    ubot = await get_ubot(uid)
+    uc = await get_uclient(uid)
+
+    if is_user_active(uid):
+        await pt.edit("Active task exists. Use /stop first.")
+        Z.pop(uid, None)
+        return
+
+    await add_active_batch(
+        uid,
+        {
+            "total": n,
+            "current": 0,
+            "success": 0,
+            "cancel_requested": False,
+            "progress_message_id": pt.id,
+        },
+    )
+
+    last_idx = -1
+    try:
+        for j in range(n):
+            if should_cancel(uid):
+                await pt.edit(f"Cancelled at {j}/{n}. Success: {success}")
+                break
+
+            last_idx = j
+            await update_batch_progress(uid, j, success)
+            mid = int(sid) + j
+
+            try:
+                msg = await get_msg(ubot, uc, i, mid, lt)
+                if msg:
+                    res = await process_msg(ubot, uc, msg, str(m.chat.id), lt, uid, i)
+                    if "Done" in res or "Sent" in res:
+                        success += 1
+            except Exception as e:
+                try:
+                    await pt.edit(f"{j + 1}/{n}: Error - {str(e)[:50]}")
+                except Exception:
+                    pass
+
+            if j + 1 < n:
+                await asyncio.sleep(5)
+
+        if last_idx + 1 == n:
+            if m.chat.id < 0:
+                await _cleanup_status_if_channel(m, pt)
+            else:
+                await m.reply_text(f"Batch completed ✅ Success: {success}/{n}")
+    finally:
+        await remove_active_batch(uid)
+        Z.pop(uid, None)
+
+
 @X.on_message(filters.command(["batch", "single"]))
 async def process_cmd(c, m):
-    uid = m.from_user.id
+    uid = _get_actor_id(m)
     cmd = m.command[0]
+    args = m.command[1:]
 
     if is_user_active(uid):
         await m.reply_text("You already have an active task. Use /stop to cancel it.")
         return
 
+    # One-line mode (super handy inside channels):
+    #   /single https://t.me/channel/123
+    #   /batch https://t.me/channel/123 10
+    if cmd == "single" and len(args) >= 1:
+        i, d, lt = E(args[0])
+        if not i or not d:
+            await m.reply_text("Invalid link format. Example: `/single https://t.me/channel/123`")
+            return
+        await _run_single(m, uid, i, d, lt)
+        return
+
+    if cmd == "batch" and len(args) >= 2:
+        i, sid, lt = E(args[0])
+        if not i or not sid:
+            await m.reply_text("Invalid link format. Example: `/batch https://t.me/channel/123 10`")
+            return
+        if not args[1].isdigit():
+            await m.reply_text(f"Invalid count. Example: `/batch {args[0]} 10` (1 to {MAX_BATCH_LIMIT})")
+            return
+        count = int(args[1])
+        if count <= 0 or count > MAX_BATCH_LIMIT:
+            await m.reply_text(f"Please enter a number between 1 and {MAX_BATCH_LIMIT}.")
+            return
+        await _run_batch(m, uid, i, sid, count, lt)
+        return
+
+    if cmd == "batch" and len(args) == 1:
+        i, sid, lt = E(args[0])
+        if not i or not sid:
+            await m.reply_text("Invalid link format. Example: `/batch https://t.me/channel/123 10`")
+            return
+        Z[uid] = {"step": "count", "cid": i, "sid": sid, "lt": lt}
+        await m.reply_text(f"How many messages to save? (1 to {MAX_BATCH_LIMIT})")
+        return
+
     Z[uid] = {"step": "start" if cmd == "batch" else "start_single"}
     await m.reply_text(
-        "Send the starting Telegram post link." if cmd == "batch" else "Send the Telegram post link to save."
+        "Send the starting Telegram post link (or use `/batch <link> <count>`)."
+        if cmd == "batch"
+        else "Send the Telegram post link to save (or use `/single <link>`)."
     )
 
 
 @X.on_message(filters.command(["cancel", "stop"]) & ~login_in_progress)
 async def cancel_cmd(c, m):
-    uid = m.from_user.id
+    uid = _get_actor_id(m)
     Z.pop(uid, None)
     if is_user_active(uid):
         if await request_batch_cancel(uid):
@@ -497,20 +647,21 @@ async def cancel_cmd(c, m):
 
 @X.on_message(
     filters.text
-    & filters.private
+    & (filters.private | filters.channel | filters.group)
     & ~login_in_progress
     & ~filters.command([
-        "start", "help", "batch", "single", "cancel", "stop",
+        "start", "help", "id", "batch", "single", "cancel", "stop",
         "login", "logout", "set", "setbot", "rembot", "settings", "status", "dl", "adl",
     ])
 )
 async def text_handler(c, m):
-    uid = m.from_user.id
+    if not m.text:
+        return
+    uid = _get_actor_id(m)
     if uid not in Z:
         return
 
     s = Z[uid].get("step")
-    ubot = await get_ubot(uid)
 
     if s == "start":
         i, d, lt = E(m.text)
@@ -527,28 +678,7 @@ async def text_handler(c, m):
             await m.reply_text("Invalid link format. Example: `https://t.me/channel/123` or `https://t.me/c/123456/78`")
             Z.pop(uid, None)
             return
-
-        pt = await m.reply_text("Processing...")
-        uc = await get_uclient(uid)
-
-        if is_user_active(uid):
-            await pt.edit("Active task exists. Use /stop first.")
-            Z.pop(uid, None)
-            return
-
-        try:
-            msg = await get_msg(ubot, uc, i, d, lt)
-            if msg:
-                res = await process_msg(ubot, uc, msg, str(m.chat.id), lt, uid, i)
-                await pt.edit(f"1/1: {res}")
-            else:
-                await pt.edit(
-                    "Message not found. For private channels/groups, make sure you are logged in with /login and have access."
-                )
-        except Exception as e:
-            await pt.edit(f"Error: {str(e)[:80]}")
-        finally:
-            Z.pop(uid, None)
+        await _run_single(m, uid, i, d, lt)
 
     elif s == "count":
         if not m.text.strip().isdigit():
@@ -560,57 +690,5 @@ async def text_handler(c, m):
             await m.reply_text(f"Please enter a number between 1 and {MAX_BATCH_LIMIT}.")
             return
 
-        Z[uid].update({"step": "process", "did": str(m.chat.id), "num": count})
-        i, sid, n, lt = Z[uid]["cid"], Z[uid]["sid"], Z[uid]["num"], Z[uid]["lt"]
-        success = 0
-
-        pt = await m.reply_text("Processing batch...")
-        uc = await get_uclient(uid)
-
-        if is_user_active(uid):
-            await pt.edit("Active task exists. Use /stop first.")
-            Z.pop(uid, None)
-            return
-
-        await add_active_batch(
-            uid,
-            {
-                "total": n,
-                "current": 0,
-                "success": 0,
-                "cancel_requested": False,
-                "progress_message_id": pt.id,
-            },
-        )
-
-        last_idx = -1
-        try:
-            for j in range(n):
-                if should_cancel(uid):
-                    await pt.edit(f"Cancelled at {j}/{n}. Success: {success}")
-                    break
-
-                last_idx = j
-                await update_batch_progress(uid, j, success)
-                mid = int(sid) + j
-
-                try:
-                    msg = await get_msg(ubot, uc, i, mid, lt)
-                    if msg:
-                        res = await process_msg(ubot, uc, msg, str(m.chat.id), lt, uid, i)
-                        if "Done" in res or "Sent" in res:
-                            success += 1
-                except Exception as e:
-                    try:
-                        await pt.edit(f"{j + 1}/{n}: Error - {str(e)[:50]}")
-                    except Exception:
-                        pass
-
-                if j + 1 < n:
-                    await asyncio.sleep(5)
-
-            if last_idx + 1 == n:
-                await m.reply_text(f"Batch completed ✅ Success: {success}/{n}")
-        finally:
-            await remove_active_batch(uid)
-            Z.pop(uid, None)
+        i, sid, lt = Z[uid]["cid"], Z[uid]["sid"], Z[uid]["lt"]
+        await _run_batch(m, uid, i, sid, count, lt)

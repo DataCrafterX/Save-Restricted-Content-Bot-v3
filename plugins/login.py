@@ -54,8 +54,14 @@ async def edit_message_safely(message, text):
         logger.error(f"Error editing message: {e}")
 
 
+from pyrogram.enums import ChatType
+
+
 @bot.on_message(filters.command("login"))
 async def login_command(client, message):
+    if not message.from_user or message.chat.type != ChatType.PRIVATE:
+        await message.reply_text("🔒 For security, please use `/login` in my private DM.")
+        return
     user_id = message.from_user.id
     set_user_step(user_id, STEP_PHONE)
     login_cache.pop(user_id, None)
@@ -70,6 +76,9 @@ async def login_command(client, message):
 
 @bot.on_message(filters.command("setbot"))
 async def set_bot_token(C, m):
+    if not m.from_user or m.chat.type != ChatType.PRIVATE:
+        await m.reply_text("🔒 For security, please use `/setbot` in my private DM.")
+        return
     user_id = m.from_user.id
     args = m.text.split(" ", 1)
     if user_id in UB:
@@ -96,6 +105,9 @@ async def set_bot_token(C, m):
 
 @bot.on_message(filters.command("rembot"))
 async def rem_bot_token(C, m):
+    if not m.from_user or m.chat.type != ChatType.PRIVATE:
+        await m.reply_text("🔒 Please use `/rembot` in my private DM.")
+        return
     user_id = m.from_user.id
     if user_id in UB:
         try:
@@ -243,6 +255,9 @@ async def cancel_command(client, message):
 
 @bot.on_message(filters.command("logout"))
 async def logout_command(client, message):
+    if not message.from_user or message.chat.type != ChatType.PRIVATE:
+        await message.reply_text("🔒 Please use `/logout` in my private DM.")
+        return
     user_id = message.from_user.id
     await _safe_delete(message)
     status_msg = await message.reply("🔄 Processing logout request...")

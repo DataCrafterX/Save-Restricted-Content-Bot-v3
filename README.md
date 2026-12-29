@@ -17,19 +17,32 @@ A clean, free, personal-use Telegram bot based on `Save-Restricted-Content-Bot-v
 | Command | Description |
 | --- | --- |
 | `/start` | Start the bot and view quick instructions |
-| `/single` | Save a single Telegram post |
-| `/batch` | Save multiple posts in bulk from a starting link |
-| `/login` | Log in with your Telegram account (for private channels/groups) |
-| `/logout` | Log out and delete your saved session |
-| `/dl <link>` | Download video via yt-dlp |
-| `/adl <link>` | Download audio (MP3) via yt-dlp |
-| `/settings` | Configure upload target chat, caption, rename tag, word filters, thumbnail, or session |
-| `/status` | Check login status, custom bot status, and upload target |
-| `/setbot <token>` | Optional: use a separate bot token for uploads |
-| `/rembot` | Remove custom bot token and switch back to the main bot |
+| `/single` | Save a single post (or `/single <link>` in one line; works in DM, groups & channels) |
+| `/batch` | Save posts in bulk (or `/batch <link> <count>` in one line; works in DM, groups & channels) |
+| `/login` | Log in with your Telegram account via DM (for private channels/groups) |
+| `/logout` | Log out and delete your saved session (DM only) |
+| `/dl <link>` | Download video via yt-dlp (honors `/settings` target chat when sent in DM) |
+| `/adl <link>` | Download audio (MP3) via yt-dlp (honors `/settings` target chat when sent in DM) |
+| `/id` | Get the current chat/channel ID (and topic ID if in a forum group) |
+| `/settings` | Configure upload target chat, caption, rename tag, word filters, thumbnail, or session (DM only) |
+| `/status` | Check login status, custom bot status, and upload target (DM only) |
+| `/setbot <token>` | Optional: use a separate bot token for uploads (DM only) |
+| `/rembot` | Remove custom bot token and switch back to the main bot (DM only) |
 | `/cancel` / `/stop` | Cancel active login, settings prompt, or batch job |
 | `/set` | Configure Telegram command menu |
 | `/help` | Show command overview |
+
+## Using in a Channel
+
+1. Add your bot as **Admin** in your channel (with **Post Messages** permission).
+2. *(Optional, for private source channels)* Send `/login` once in the bot's private DM.
+3. **Option A — Run directly inside the channel:**
+   - Post `/single https://t.me/channel/123` or `/batch https://t.me/channel/123 10` inside the channel.
+   - Saved posts appear right inside that channel (status messages auto-delete on success).
+4. **Option B — Control from DM, upload to channel:**
+   - Send `/id` inside the channel to copy its `-100xxxxxxxxxx` ID.
+   - In the bot's private DM, run `/settings` → **Set Chat ID** → paste the channel ID (or `-100xxxxxxxxxx/TOPIC_ID` for forum topics).
+   - Now `/single`, `/batch`, `/dl`, and `/adl` from DM upload straight to your channel!
 
 ## Quick Setup (Android / Termux)
 

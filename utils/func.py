@@ -100,8 +100,37 @@ class _LocalUsersCollection:
 
         return SimpleNamespace(modified_count=modified)
 
+    async def find_one_with_session(self):
+        """Return the single user document containing a session_string, or None if 0 or >1 exist."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT user_id, data FROM users").fetchall()
+        matches = []
+        for uid, raw in rows:
+            doc = json.loads(raw)
+            if doc.get("session_string"):
+                doc["user_id"] = int(uid)
+                matches.append(doc)
+        return matches[0] if len(matches) == 1 else None
+
 
 users_collection = _LocalUsersCollection(DATA_DB_PATH)
+
+
+def parse_target_chat(raw_chat_id, default_chat_id):
+    """Parse stored chat_id ('-100123' or '-100123/topic_id') into (chat_id: int, topic_id: int|None)."""
+    if not raw_chat_id:
+        return int(default_chat_id), None
+    raw_str = str(raw_chat_id).strip()
+    if not raw_str:
+        return int(default_chat_id), None
+    try:
+        if "/" in raw_str:
+            chat_part, topic_part = raw_str.split("/", 1)
+            topic_id = int(topic_part.strip()) if topic_part.strip().isdigit() else None
+            return int(chat_part.strip()), topic_id
+        return int(raw_str), None
+    except ValueError:
+        return int(default_chat_id), None
 
 
 def is_private_link(link):

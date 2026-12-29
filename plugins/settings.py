@@ -22,6 +22,9 @@ active_conversations = {}
 
 @gf.on(events.NewMessage(incoming=True, pattern="/settings"))
 async def settings_command(event):
+    if not event.is_private:
+        await event.respond("Please configure `/settings` in my private DM.")
+        return
     await send_settings_message(event.chat_id, event.sender_id)
 
 
@@ -53,6 +56,9 @@ async def send_settings_message(chat_id, user_id):
 
 @gf.on(events.CallbackQuery)
 async def callback_query_handler(event):
+    if not event.is_private or event.sender_id is None:
+        await event.answer("Please use /settings in private DM.", alert=True)
+        return
     user_id = event.sender_id
 
     callback_actions = {

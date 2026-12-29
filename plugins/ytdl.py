@@ -26,13 +26,21 @@ from telethon.tl.types import DocumentAttributeVideo
 
 from config import BOT_NAME, INSTA_COOKIES, YT_COOKIES
 from shared_client import app, client
-from utils.func import get_video_metadata, screenshot
+from utils.func import get_user_data_key, get_video_metadata, parse_target_chat, screenshot
 
 logger = logging.getLogger(__name__)
 
 thread_pool = ThreadPoolExecutor(max_workers=4)
 ongoing_downloads = {}
 user_progress = {}
+
+
+async def _resolve_ytdl_target(event):
+    """If triggered in a channel/group, upload there; if in DM, honor /settings chat_id if set."""
+    if event.chat_id < 0:
+        return event.chat_id, None
+    raw_target = await get_user_data_key(event.sender_id, "chat_id", None)
+    return parse_target_chat(raw_target, event.chat_id)
 
 
 def d_thumbnail(thumbnail_url, save_path):
@@ -70,8 +78,9 @@ def _write_temp_cookies(cookie_text):
 
 
 async def process_audio(client, event, url, cookie_text=None):
+    actor_id = event.sender_id or event.chat_id
     temp_cookie_path = _write_temp_cookies(cookie_text)
-    random_filename = f"audio_{event.sender_id}_{get_random_string(5)}"
+    random_filename = f"audio_{abs(actor_id)}_{get_random_string(5)}"
     download_path = f"{random_filename}.mp3"
 
     ydl_opts = {
@@ -117,18 +126,25 @@ async def process_audio(client, event, url, cookie_text=None):
 
             await asyncio.to_thread(edit_metadata)
 
-            chat_id = event.chat_id
-            await progress_message.delete()
-            prog = await client.send_message(chat_id, "⬆️ **Starting upload...**")
+            status_chat_id = event.chat_id
+            target_chat_id, topic_id = await _resolve_ytdl_target(event)
+            try:
+                await progress_message.delete()
+            except Exception:
+                pass
+            prog = await client.send_message(status_chat_id, "⬆️ **Starting upload...**")
             uploaded = await fast_upload(
                 client,
                 download_path,
                 reply=prog,
                 name=None,
-                progress_bar_function=lambda done, total: progress_callback(done, total, chat_id),
+                progress_bar_function=lambda done, total: progress_callback(done, total, status_chat_id),
             )
-            await client.send_file(chat_id, uploaded, caption=f"**{title}**")
-            await prog.delete()
+            await client.send_file(target_chat_id, uploaded, caption=f"**{title}**", reply_to=topic_id)
+            try:
+                await prog.delete()
+            except Exception:
+                pass
         else:
             await progress_message.edit("❌ **Audio file not found after extraction.**")
     except Exception as e:
@@ -143,8 +159,8 @@ async def process_audio(client, event, url, cookie_text=None):
 
 @client.on(events.NewMessage(pattern=r"^/adl(?:\s|$)"))
 async def adl_handler(event):
-    user_id = event.sender_id
-    if user_id in ongoing_downloads:
+    actor_id = event.sender_id or event.chat_id
+    if actor_id in ongoing_downloads:
         await event.reply("You already have an ongoing download. Please wait until it completes.")
         return
 
@@ -154,7 +170,7 @@ async def adl_handler(event):
         return
 
     url = parts[1].strip()
-    ongoing_downloads[user_id] = True
+    ongoing_downloads[actor_id] = True
 
     try:
         if "instagram.com" in url:
@@ -166,7 +182,7 @@ async def adl_handler(event):
     except Exception as e:
         await event.reply(f"❌ **An error occurred:** `{e}`")
     finally:
-        ongoing_downloads.pop(user_id, None)
+        ongoing_downloads.pop(actor_id, None)
 
 
 async def fetch_video_info(url, ydl_opts, progress_message, check_duration_and_size):
@@ -197,8 +213,8 @@ def download_video(url, ydl_opts):
 
 @client.on(events.NewMessage(pattern=r"^/dl(?:\s|$)"))
 async def dl_handler(event):
-    user_id = event.sender_id
-    if user_id in ongoing_downloads:
+    actor_id = event.sender_id or event.chat_id
+    if actor_id in ongoing_downloads:
         await event.reply("You already have an ongoing download. Please wait until it completes.")
         return
 
@@ -208,7 +224,7 @@ async def dl_handler(event):
         return
 
     url = parts[1].strip()
-    ongoing_downloads[user_id] = True
+    ongoing_downloads[actor_id] = True
 
     try:
         if "instagram.com" in url:
@@ -220,7 +236,7 @@ async def dl_handler(event):
     except Exception as e:
         await event.reply(f"❌ **An error occurred:** `{e}`")
     finally:
-        ongoing_downloads.pop(user_id, None)
+        ongoing_downloads.pop(actor_id, None)
 
 
 def progress_callback(done, total, user_id):
@@ -263,6 +279,7 @@ def progress_callback(done, total, user_id):
 
 
 async def process_video(client, event, url, cookie_text=None, check_duration_and_size=False):
+    actor_id = event.sender_id or event.chat_id
     random_filename = f"vid_{get_random_string()}.mp4"
     download_path = os.path.abspath(random_filename)
     temp_cookie_path = _write_temp_cookies(cookie_text)
@@ -301,27 +318,32 @@ async def process_video(client, event, url, cookie_text=None, check_duration_and
             thumb = d_thumbnail(thumbnail_url, thumbnail_file)
 
         if not thumb:
-            auto_thumb = await screenshot(download_path, duration, event.sender_id)
+            auto_thumb = await screenshot(download_path, duration, actor_id)
             thumb = auto_thumb
 
-        chat_id = event.chat_id
+        status_chat_id = event.chat_id
+        target_chat_id, topic_id = await _resolve_ytdl_target(event)
         max_single_size = int(1.95 * 1024 * 1024 * 1024)  # 1.95 GB
 
-        await progress_message.delete()
+        try:
+            await progress_message.delete()
+        except Exception:
+            pass
         if os.path.getsize(download_path) > max_single_size:
-            await split_and_upload_file(app, chat_id, download_path, title)
+            await split_and_upload_file(app, target_chat_id, download_path, title)
         else:
-            prog = await client.send_message(chat_id, "⬆️ **Starting upload...**")
+            prog = await client.send_message(status_chat_id, "⬆️ **Starting upload...**")
             uploaded = await fast_upload(
                 client,
                 download_path,
                 reply=prog,
-                progress_bar_function=lambda done, total: progress_callback(done, total, chat_id),
+                progress_bar_function=lambda done, total: progress_callback(done, total, status_chat_id),
             )
             await client.send_file(
-                chat_id,
+                target_chat_id,
                 uploaded,
                 caption=f"**{title}**",
+                reply_to=topic_id,
                 attributes=[
                     DocumentAttributeVideo(
                         duration=duration,
@@ -332,7 +354,10 @@ async def process_video(client, event, url, cookie_text=None, check_duration_and
                 ],
                 thumb=thumb if thumb else None,
             )
-            await prog.delete()
+            try:
+                await prog.delete()
+            except Exception:
+                pass
     except Exception as e:
         logger.exception("An error occurred during download or upload.")
         await event.reply(f"❌ **An error occurred:** `{e}`")
@@ -343,7 +368,7 @@ async def process_video(client, event, url, cookie_text=None, check_duration_and
             os.remove(temp_cookie_path)
         if thumbnail_file and os.path.exists(thumbnail_file):
             os.remove(thumbnail_file)
-        if auto_thumb and auto_thumb != f"{event.sender_id}.jpg" and os.path.exists(auto_thumb):
+        if auto_thumb and auto_thumb != f"{actor_id}.jpg" and os.path.exists(auto_thumb):
             os.remove(auto_thumb)
 
 
