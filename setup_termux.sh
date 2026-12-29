@@ -8,7 +8,7 @@ echo "=== Save Restricted Content Bot — Termux (Android) Setup ==="
 
 # 1. Prebuilt Termux packages (avoids slow/failing Rust & C++ pip builds on phone)
 pkg update -y && pkg upgrade -y
-pkg install -y git python ffmpeg clang make libjpeg-turbo zlib python-cryptography python-pillow nano
+pkg install -y git python ffmpeg aria2 clang make libjpeg-turbo zlib python-cryptography python-pillow nano
 
 # 2. Virtual environment inheriting Termux's prebuilt cryptography & Pillow
 if [ ! -d ".venv" ]; then
@@ -22,6 +22,7 @@ source .venv/bin/activate
 echo "Installing Python dependencies (Termux-friendly)..."
 pip install --upgrade pip wheel
 pip install -r requirements-termux.txt
+python -c "import tgcrypto; print('tgcrypto OK (fast MTProto crypto enabled)')" || echo "WARNING: tgcrypto failed to install; downloads/uploads will be slower."
 
 # 3. Create .env if missing
 if [ ! -f ".env" ]; then

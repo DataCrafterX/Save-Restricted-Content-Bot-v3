@@ -9,10 +9,11 @@ import re
 import time
 from typing import Any, Dict, Optional
 
-from pyrogram import Client, filters
+from pyrogram import filters
+from pyrogram.errors import FloodWait
 from config import API_ID, API_HASH, LOG_GROUP, MAX_BATCH_LIMIT, OWNER_ID, STRING
 import shared_client
-from shared_client import app as X
+from shared_client import app as X, make_pyro_client
 from plugins.settings import rename_file
 from utils.custom_filters import login_in_progress
 from utils.encrypt import dcs
@@ -29,6 +30,8 @@ from utils.func import (
 )
 
 Z, P, UB, UC = {}, {}, {}, {}
+RESOLVED_CHATS: Dict[tuple, Any] = {}
+DIALOGS_LOADED: set = set()
 
 ACTIVE_USERS: Dict[str, Any] = {}
 ACTIVE_USERS_FILE = "active_users.json"
@@ -124,19 +127,24 @@ async def get_msg(c, u, i, d, lt):
                     xm = await u.get_messages(i, d)
                     return xm if xm and not getattr(xm, "empty", False) else None
 
-                # Try fetching with the bot first (works for unrestricted public channels)
+                # Try fetching with the bot first (fastest for unrestricted public channels)
                 xm = await c.get_messages(i, d)
                 if xm and not getattr(xm, "empty", False):
                     return xm
 
                 # Fallback to logged-in user client (for restricted public groups/channels)
                 if u and not _is_bot_client(u):
-                    try:
-                        await u.join_chat(i)
-                    except Exception:
-                        pass
-                    chat = await u.get_chat(f"@{i}")
-                    xm = await u.get_messages(chat.id, d)
+                    cache_key = (id(u), str(i))
+                    chat_id = RESOLVED_CHATS.get(cache_key)
+                    if chat_id is None:
+                        try:
+                            await u.join_chat(i)
+                        except Exception:
+                            pass
+                        chat = await u.get_chat(f"@{i}")
+                        chat_id = chat.id
+                        RESOLVED_CHATS[cache_key] = chat_id
+                    xm = await u.get_messages(chat_id, d)
                     return xm if xm and not getattr(xm, "empty", False) else None
                 return None
             except Exception as e:
@@ -145,35 +153,44 @@ async def get_msg(c, u, i, d, lt):
 
         if u and not _is_bot_client(u):
             try:
-                async for _ in u.get_dialogs(limit=50):
-                    pass
+                cache_key = (id(u), str(i))
+                cached_chat = RESOLVED_CHATS.get(cache_key)
+                if cached_chat is not None:
+                    try:
+                        result = await u.get_messages(cached_chat, d)
+                        if result and not getattr(result, "empty", False):
+                            return result
+                    except Exception:
+                        RESOLVED_CHATS.pop(cache_key, None)
 
                 if str(i).startswith("-100"):
-                    chat_id_100 = i
-                    chat_id_dash = f"-{str(i)[4:]}"
+                    candidates = (i, f"-{str(i)[4:]}")
                 elif str(i).isdigit():
-                    chat_id_100 = f"-100{i}"
-                    chat_id_dash = f"-{i}"
+                    candidates = (f"-100{i}", f"-{i}")
                 else:
-                    chat_id_100 = i
-                    chat_id_dash = i
+                    candidates = (i,)
 
-                for candidate in (chat_id_100, chat_id_dash):
+                for candidate in candidates:
                     try:
                         result = await u.get_messages(candidate, d)
                         if result and not getattr(result, "empty", False):
+                            RESOLVED_CHATS[cache_key] = candidate
                             return result
                     except Exception:
                         pass
 
-                try:
-                    async for _ in u.get_dialogs(limit=200):
-                        pass
-                    result = await u.get_messages(i, d)
-                    if result and not getattr(result, "empty", False):
-                        return result
-                except Exception:
-                    pass
+                # Refresh dialogs only once per client if direct lookup missed
+                if id(u) not in DIALOGS_LOADED:
+                    await upd_dlg(u)
+                    DIALOGS_LOADED.add(id(u))
+                    for candidate in candidates:
+                        try:
+                            result = await u.get_messages(candidate, d)
+                            if result and not getattr(result, "empty", False):
+                                RESOLVED_CHATS[cache_key] = candidate
+                                return result
+                        except Exception:
+                            pass
 
                 return None
             except Exception as e:
@@ -214,7 +231,7 @@ async def get_ubot(uid):
     if cache_key in UB:
         return UB[cache_key]
     try:
-        bot = Client(f"user_{owner_uid}", bot_token=bt, api_id=API_ID, api_hash=API_HASH)
+        bot = make_pyro_client(f"user_{owner_uid}", bot_token=bt, api_id=API_ID, api_hash=API_HASH)
         await bot.start()
         UB[owner_uid] = bot
         return bot
@@ -233,7 +250,7 @@ async def get_uclient(uid):
     if enc_session:
         try:
             ss = dcs(enc_session)
-            gg = Client(
+            gg = make_pyro_client(
                 f"{owner_uid}_client",
                 api_id=API_ID,
                 api_hash=API_HASH,
@@ -241,7 +258,6 @@ async def get_uclient(uid):
                 session_string=ss,
             )
             await gg.start()
-            await upd_dlg(gg)
             UC[owner_uid] = gg
             return gg
         except Exception as e:
@@ -252,32 +268,34 @@ async def get_uclient(uid):
 async def prog(c, t, C, h, m, st):
     if not t:
         return
+    now = time.monotonic()
+    last_edit = P.get(m, 0.0)
+    # Throttle edits to at most once every 4 seconds so API round-trips don't stall downloads/uploads
+    if c < t and (now - last_edit) < 4.0:
+        return
+    P[m] = now
     p = c / t * 100
-    interval = 10 if t >= 100 * 1024 * 1024 else 20 if t >= 50 * 1024 * 1024 else 30 if t >= 10 * 1024 * 1024 else 50
-    step = int(p // interval) * interval
-    if m not in P or P[m] != step or p >= 100:
-        P[m] = step
-        c_mb = c / (1024 * 1024)
-        t_mb = t / (1024 * 1024)
-        filled = int(p / 10)
-        bar = "🟢" * filled + "⚪" * (10 - filled)
-        elapsed = time.time() - st
-        speed = (c / elapsed / (1024 * 1024)) if elapsed > 0 else 0
-        eta = time.strftime("%M:%S", time.gmtime((t - c) / (speed * 1024 * 1024))) if speed > 0 else "00:00"
-        try:
-            await C.edit_message_text(
-                h,
-                m,
-                f"**Progress**\n\n{bar}\n\n"
-                f"⚡ **Completed:** {c_mb:.2f} MB / {t_mb:.2f} MB\n"
-                f"📊 **Done:** {p:.2f}%\n"
-                f"🚀 **Speed:** {speed:.2f} MB/s\n"
-                f"⏳ **ETA:** {eta}",
-            )
-        except Exception:
-            pass
-        if p >= 100:
-            P.pop(m, None)
+    c_mb = c / (1024 * 1024)
+    t_mb = t / (1024 * 1024)
+    filled = int(p / 10)
+    bar = "🟢" * filled + "⚪" * (10 - filled)
+    elapsed = time.time() - st
+    speed = (c / elapsed / (1024 * 1024)) if elapsed > 0 else 0
+    eta = time.strftime("%M:%S", time.gmtime((t - c) / (speed * 1024 * 1024))) if speed > 0 else "00:00"
+    try:
+        await C.edit_message_text(
+            h,
+            m,
+            f"**Progress**\n\n{bar}\n\n"
+            f"⚡ **Completed:** {c_mb:.2f} MB / {t_mb:.2f} MB\n"
+            f"📊 **Done:** {p:.2f}%\n"
+            f"🚀 **Speed:** {speed:.2f} MB/s\n"
+            f"⏳ **ETA:** {eta}",
+        )
+    except Exception:
+        pass
+    if c >= t:
+        P.pop(m, None)
 
 
 async def process_msg(c, u, m, d, lt, uid, i):
@@ -301,6 +319,33 @@ async def process_msg(c, u, m, d, lt, uid, i):
             else:
                 ft = proc_text or None
 
+            # Fast path: server-side copy for unrestricted public posts (0 bytes downloaded!)
+            rename_tag = (await get_user_data_key(settings_uid, "rename_tag", "") or "").strip()
+            has_word_rules = bool(
+                await get_user_data_key(settings_uid, "delete_words", [])
+                or await get_user_data_key(settings_uid, "replacement_words", {})
+            )
+            is_protected = bool(getattr(m.chat, "has_protected_content", False)) or bool(
+                getattr(m, "has_protected_content", False)
+            )
+            if lt == "public" and not is_protected and not custom_th and not rename_tag and not has_word_rules:
+                try:
+                    await c.copy_message(
+                        tcid,
+                        m.chat.id,
+                        m.id,
+                        caption=ft,
+                        reply_to_message_id=rtmid,
+                    )
+                    return "Copied (instant)."
+                except FloodWait as fw:
+                    await asyncio.sleep(fw.value + 1)
+                    await c.copy_message(tcid, m.chat.id, m.id, caption=ft, reply_to_message_id=rtmid)
+                    return "Copied (instant)."
+                except Exception:
+                    # Fall back to download/re-upload if copy fails
+                    pass
+
             st = time.time()
             p = await c.send_message(d, "Downloading...")
 
@@ -319,8 +364,7 @@ async def process_msg(c, u, m, d, lt, uid, i):
                 await c.edit_message_text(d, p.id, "Download failed.")
                 return "Failed."
 
-            await c.edit_message_text(d, p.id, "Processing...")
-            if (
+            if (rename_tag or has_word_rules) and (
                 (m.video and m.video.file_name)
                 or (m.audio and m.audio.file_name)
                 or (m.document and m.document.file_name)
@@ -395,8 +439,11 @@ async def process_msg(c, u, m, d, lt, uid, i):
 
             try:
                 if m.video or (m.document and file_ext in video_extensions):
-                    mtd = await get_video_metadata(f)
-                    dur, h, w = mtd["duration"], mtd["width"], mtd["height"]
+                    if m.video and m.video.width and m.video.height and m.video.duration:
+                        dur, h, w = m.video.duration, m.video.height, m.video.width
+                    else:
+                        mtd = await get_video_metadata(f)
+                        dur, h, w = mtd["duration"], mtd["width"], mtd["height"]
                     th = await screenshot(f, dur, d)
                     await c.send_video(
                         tcid,
@@ -507,7 +554,7 @@ async def _run_single(m, uid, i, d, lt):
         msg = await get_msg(ubot, uc, i, d, lt)
         if msg:
             res = await process_msg(ubot, uc, msg, str(m.chat.id), lt, uid, i)
-            if m.chat.id < 0 and ("Done" in res or "Sent" in res):
+            if m.chat.id < 0 and ("Done" in res or "Sent" in res or "Copied" in res):
                 await _cleanup_status_if_channel(m, pt)
             else:
                 await pt.edit(f"1/1: {res}")
@@ -515,6 +562,9 @@ async def _run_single(m, uid, i, d, lt):
             await pt.edit(
                 "Message not found. For private channels/groups, log in via DM with /login first."
             )
+    except FloodWait as fw:
+        await asyncio.sleep(fw.value + 1)
+        await pt.edit(f"Rate limited by Telegram. Waited {fw.value}s — please retry.")
     except Exception as e:
         await pt.edit(f"Error: {str(e)[:80]}")
     finally:
@@ -553,13 +603,16 @@ async def _run_batch(m, uid, i, sid, n, lt):
             last_idx = j
             await update_batch_progress(uid, j, success)
             mid = int(sid) + j
+            res = ""
 
             try:
                 msg = await get_msg(ubot, uc, i, mid, lt)
                 if msg:
                     res = await process_msg(ubot, uc, msg, str(m.chat.id), lt, uid, i)
-                    if "Done" in res or "Sent" in res:
+                    if "Done" in res or "Sent" in res or "Copied" in res:
                         success += 1
+            except FloodWait as fw:
+                await asyncio.sleep(fw.value + 1)
             except Exception as e:
                 try:
                     await pt.edit(f"{j + 1}/{n}: Error - {str(e)[:50]}")
@@ -567,7 +620,8 @@ async def _run_batch(m, uid, i, sid, n, lt):
                     pass
 
             if j + 1 < n:
-                await asyncio.sleep(5)
+                delay = 0.5 if ("Copied" in res or "Sent" in res) else 1.5
+                await asyncio.sleep(delay)
 
         if last_idx + 1 == n:
             if m.chat.id < 0:

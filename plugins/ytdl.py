@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import random
+import shutil
 import string
 import tempfile
 import time
@@ -33,6 +34,20 @@ logger = logging.getLogger(__name__)
 thread_pool = ThreadPoolExecutor(max_workers=4)
 ongoing_downloads = {}
 user_progress = {}
+
+
+def _fast_ydl_opts(base_opts):
+    """Apply multi-fragment and chunked HTTP tuning (plus aria2c when installed) for faster yt-dlp downloads."""
+    opts = dict(base_opts)
+    opts.setdefault("concurrent_fragment_downloads", 8)
+    opts.setdefault("http_chunk_size", 10 * 1024 * 1024)
+    opts.setdefault("buffersize", 1024 * 1024)
+    opts.setdefault("retries", 5)
+    opts.setdefault("fragment_retries", 5)
+    if shutil.which("aria2c"):
+        opts["external_downloader"] = "aria2c"
+        opts["external_downloader_args"] = ["-x", "8", "-s", "8", "-k", "1M", "--quiet=true"]
+    return opts
 
 
 async def _resolve_ytdl_target(event):
@@ -83,14 +98,14 @@ async def process_audio(client, event, url, cookie_text=None):
     random_filename = f"audio_{abs(actor_id)}_{get_random_string(5)}"
     download_path = f"{random_filename}.mp3"
 
-    ydl_opts = {
+    ydl_opts = _fast_ydl_opts({
         "format": "bestaudio/best",
         "outtmpl": f"{random_filename}.%(ext)s",
         "cookiefile": temp_cookie_path,
         "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}],
         "quiet": True,
         "noplaylist": True,
-    }
+    })
 
     progress_message = await event.reply("⏳ **Starting audio extraction...**")
 
@@ -286,30 +301,37 @@ async def process_video(client, event, url, cookie_text=None, check_duration_and
     thumbnail_file = None
     auto_thumb = None
 
-    ydl_opts = {
+    ydl_opts = _fast_ydl_opts({
         "outtmpl": download_path,
         "format": "best",
         "cookiefile": temp_cookie_path,
         "quiet": True,
         "noplaylist": True,
-    }
+    })
 
     progress_message = await event.reply("⏳ **Starting video download...**")
     try:
-        info_dict = await fetch_video_info(url, ydl_opts, progress_message, check_duration_and_size)
-        if not info_dict:
-            return
+        if check_duration_and_size:
+            info_dict = await fetch_video_info(url, ydl_opts, progress_message, check_duration_and_size)
+            if not info_dict:
+                return
+            await asyncio.to_thread(download_video, url, ydl_opts)
+        else:
+            info_dict = await extract_audio_async(ydl_opts, url)
 
-        await asyncio.to_thread(download_video, url, ydl_opts)
         if not os.path.exists(download_path):
             await progress_message.edit("❌ **File not found after download.**")
             return
 
         title = info_dict.get("title", "Video")
-        k = await get_video_metadata(download_path)
-        width = info_dict.get("width") or k["width"]
-        height = info_dict.get("height") or k["height"]
-        duration = int(info_dict.get("duration") or 0) or k["duration"]
+        width = info_dict.get("width")
+        height = info_dict.get("height")
+        duration = int(info_dict.get("duration") or 0)
+        if not (width and height and duration):
+            k = await get_video_metadata(download_path)
+            width = width or k["width"]
+            height = height or k["height"]
+            duration = duration or k["duration"]
 
         thumbnail_url = info_dict.get("thumbnail")
         thumb = None
