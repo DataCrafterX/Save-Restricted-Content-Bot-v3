@@ -44,6 +44,16 @@ A clean, free, personal-use Telegram bot based on `Save-Restricted-Content-Bot-v
    - In the bot's private DM, run `/settings` → **Set Chat ID** → paste the channel ID (or `-100xxxxxxxxxx/TOPIC_ID` for forum topics).
    - Now `/single`, `/batch`, `/dl`, and `/adl` from DM upload straight to your channel!
 
+## Free Cloud Deploy (Fastest — 0% Phone Internet!)
+
+Run the bot on datacenter internet instead of slow mobile data:
+
+- **Render (Free, no card):** Sign in at [render.com](https://render.com) → **New** → **Blueprint** → connect this GitHub repo (uses `render.yaml` + `Dockerfile`). Add `API_ID`, `API_HASH`, `BOT_TOKEN` (and optional `OWNER_ID`, `STRING`). Ping `/health` every 10 minutes using free [UptimeRobot](https://uptimerobot.com) or [cron-job.org](https://cron-job.org) so it stays awake.
+- **Hugging Face Spaces (Free Docker):** Create a **Docker** Space on [huggingface.co/spaces](https://huggingface.co/spaces), push this repo, and add `API_ID`, `API_HASH`, `BOT_TOKEN` under **Settings → Variables and secrets** (uses port `7860` automatically).
+- **Oracle Cloud Always Free (Best 24×7 persistent VM):** Create an Ubuntu VM, clone this repo, and run `./setup.sh && ./run.sh` (keeps `bot_data.db` permanently on disk).
+
+> **Note:** Free ephemeral Docker hosts (Render / HF Spaces) reset local `bot_data.db` on rebuild/redeploy. Set your `STRING` (Pyrogram session string) as a secret env var if you want private-channel login to persist across redeploys.
+
 ## Quick Setup (Android / Termux)
 
 Install **Termux from F-Droid** (the Play Store build is outdated and breaks `pkg update`), then run:

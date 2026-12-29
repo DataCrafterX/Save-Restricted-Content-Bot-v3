@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: save-restricted-content-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: STRING
+        sync: false
+      - key: LOG_GROUP
+        sync: false
+      - key: BOT_NAME
+        value: Save Restricted Content Bot
+      - key: MAX_BATCH_LIMIT
+        value: "500"
