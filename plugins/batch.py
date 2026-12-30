@@ -100,7 +100,16 @@ async def remove_active_batch(user_id: int):
         await save_active_users_to_file()
 
 
-ACTIVE_USERS = load_active_users()
+# In-memory batch loops do not survive process restarts/Codespace stops,
+# so clear any stale entries loaded from disk on startup.
+_stale_tasks = load_active_users()
+if _stale_tasks:
+    print(f"Cleared {len(_stale_tasks)} stale interrupted batch task(s) from previous run.")
+    try:
+        os.remove(ACTIVE_USERS_FILE)
+    except OSError:
+        pass
+ACTIVE_USERS = {}
 
 
 async def upd_dlg(c):
