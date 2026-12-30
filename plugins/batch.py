@@ -6,6 +6,8 @@ import asyncio
 import json
 import os
 import re
+import shutil
+import tempfile
 import time
 from typing import Any, Dict, Optional
 
@@ -298,9 +300,59 @@ async def prog(c, t, C, h, m, st):
         P.pop(m, None)
 
 
+async def _download_with_retry(downloader, m, dest_path, c, d, p_id, st):
+    """Download media and retry once with a fresh message reference if Pyrogram returns a 0 B file."""
+    target_msg = m
+    msg_client = getattr(m, "_client", None)
+    if msg_client is not None and msg_client is not downloader:
+        try:
+            refreshed = await downloader.get_messages(m.chat.id, m.id)
+            if refreshed and not getattr(refreshed, "empty", False):
+                target_msg = refreshed
+        except Exception:
+            pass
+
+    for attempt in range(2):
+        if attempt == 1:
+            # Refresh file_reference before retrying a 0 B / missing download
+            try:
+                refreshed = await downloader.get_messages(m.chat.id, m.id)
+                if refreshed and not getattr(refreshed, "empty", False):
+                    target_msg = refreshed
+            except Exception as e:
+                print(f"Refresh before retry failed for msg {m.id}: {e}")
+            await asyncio.sleep(1)
+
+        if os.path.exists(dest_path):
+            try:
+                os.remove(dest_path)
+            except Exception:
+                pass
+
+        try:
+            f = await downloader.download_media(
+                target_msg,
+                file_name=dest_path,
+                progress=prog,
+                progress_args=(c, d, p_id, st),
+            )
+        except Exception as e:
+            print(f"download_media error (attempt {attempt + 1}) for msg {m.id}: {e}")
+            f = None
+
+        if f and os.path.exists(f) and os.path.getsize(f) > 0:
+            return f
+
+        media_type = getattr(target_msg, "media", None)
+        print(f"Attempt {attempt + 1} produced empty/missing file for msg {m.id} (media={media_type})")
+
+    return None
+
+
 async def process_msg(c, u, m, d, lt, uid, i):
     f = None
     th = None
+    tmp_dir = None
     settings_uid = await _get_session_owner(uid) if int(d) < 0 else d
     custom_th = thumbnail(d) or thumbnail(settings_uid)
     try:
@@ -308,7 +360,11 @@ async def process_msg(c, u, m, d, lt, uid, i):
         cfg_chat = await get_user_data_key(d, "chat_id", None)
         tcid, rtmid = parse_target_chat(cfg_chat, d)
 
-        if m.media:
+        has_downloadable_media = any(
+            (m.video, m.video_note, m.voice, m.audio, m.photo, m.document, m.animation, m.sticker)
+        )
+
+        if has_downloadable_media:
             orig_text = m.caption.markdown if m.caption else ""
             proc_text = await process_text_with_rules(settings_uid, orig_text)
             user_cap = await get_user_data_key(settings_uid, "caption", "")
@@ -349,20 +405,35 @@ async def process_msg(c, u, m, d, lt, uid, i):
             st = time.time()
             p = await c.send_message(d, "Downloading...")
 
+            tmp_dir = tempfile.mkdtemp(prefix="tgdl_")
             c_name = f"{time.time()}"
             if m.video:
                 c_name = sanitize(m.video.file_name or f"{time.time()}.mp4")
+            elif m.animation:
+                c_name = sanitize(m.animation.file_name or f"{time.time()}.mp4")
             elif m.audio:
                 c_name = sanitize(m.audio.file_name or f"{time.time()}.mp3")
             elif m.document:
                 c_name = sanitize(m.document.file_name) if m.document.file_name else f"{time.time()}"
             elif m.photo:
                 c_name = f"{time.time()}.jpg"
+            elif m.sticker:
+                c_name = f"{time.time()}.webp"
+            elif m.voice:
+                c_name = f"{time.time()}.ogg"
+            elif m.video_note:
+                c_name = f"{time.time()}.mp4"
 
-            f = await u.download_media(m, file_name=c_name, progress=prog, progress_args=(c, d, p.id, st))
+            dest_path = os.path.join(tmp_dir, c_name)
+            downloader = u if (u and not _is_bot_client(u)) else (getattr(m, "_client", None) or c)
+            f = await _download_with_retry(downloader, m, dest_path, c, d, p.id, st)
             if not f:
-                await c.edit_message_text(d, p.id, "Download failed.")
-                return "Failed."
+                await c.edit_message_text(
+                    d,
+                    p.id,
+                    "Download failed (received 0 B file after retry). Check bot logs for details.",
+                )
+                return "Failed (0 B)."
 
             if (rename_tag or has_word_rules) and (
                 (m.video and m.video.file_name)
@@ -371,7 +442,12 @@ async def process_msg(c, u, m, d, lt, uid, i):
             ):
                 f = await rename_file(f, settings_uid, p)
 
-            fsize_gb = os.path.getsize(f) / (1024 * 1024 * 1024)
+            file_size_bytes = os.path.getsize(f) if os.path.exists(f) else 0
+            if file_size_bytes <= 0:
+                await c.edit_message_text(d, p.id, "Download failed (file size is 0 B).")
+                return "Failed (0 B)."
+
+            fsize_gb = file_size_bytes / (1024 * 1024 * 1024)
             th = custom_th
             userbot = _get_userbot()
 
@@ -473,8 +549,17 @@ async def process_msg(c, u, m, d, lt, uid, i):
                         progress_args=(c, d, p.id, st),
                         reply_to_message_id=rtmid,
                     )
+                elif m.animation:
+                    await c.send_animation(
+                        tcid,
+                        animation=f,
+                        caption=ft,
+                        progress=prog,
+                        progress_args=(c, d, p.id, st),
+                        reply_to_message_id=rtmid,
+                    )
                 elif m.sticker:
-                    await c.send_sticker(tcid, m.sticker.file_id, reply_to_message_id=rtmid)
+                    await c.send_sticker(tcid, f, reply_to_message_id=rtmid)
                 elif m.audio or (m.document and file_ext in audio_extensions):
                     await c.send_audio(
                         tcid,
@@ -518,7 +603,9 @@ async def process_msg(c, u, m, d, lt, uid, i):
     except Exception as e:
         return f"Error: {str(e)[:80]}"
     finally:
-        if f and os.path.exists(f):
+        if tmp_dir and os.path.isdir(tmp_dir):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        elif f and os.path.exists(f):
             try:
                 os.remove(f)
             except Exception:
