@@ -43,7 +43,15 @@ def _get_userbot():
     return shared_client.userbot if STRING else None
 
 
+def _clean_utf8(text):
+    """Convert UTF-16 surrogate pairs (e.g. from Pyrogram .markdown) into valid UTF-8 and drop lone surrogates."""
+    if not text:
+        return text
+    return str(text).encode("utf-16", "surrogatepass").decode("utf-16", "ignore")
+
+
 def sanitize(filename):
+    filename = _clean_utf8(filename)
     return re.sub(r'[<>:"/\\|?*\']', "_", filename).strip(" .")[:255]
 
 
@@ -374,15 +382,16 @@ async def process_msg(c, u, m, d, lt, uid, i):
         )
 
         if has_downloadable_media:
-            orig_text = m.caption.markdown if m.caption else ""
+            orig_text = _clean_utf8(m.caption.markdown) if m.caption else ""
             proc_text = await process_text_with_rules(settings_uid, orig_text)
-            user_cap = await get_user_data_key(settings_uid, "caption", "")
+            user_cap = _clean_utf8(await get_user_data_key(settings_uid, "caption", ""))
             if proc_text and user_cap:
                 ft = f"{proc_text}\n\n{user_cap}"
             elif user_cap:
                 ft = user_cap
             else:
                 ft = proc_text or None
+            ft = _clean_utf8(ft) if ft else None
 
             # Fast path: server-side copy for unrestricted public posts (0 bytes downloaded!)
             rename_tag = (await get_user_data_key(settings_uid, "rename_tag", "") or "").strip()
@@ -606,7 +615,7 @@ async def process_msg(c, u, m, d, lt, uid, i):
             return "Done."
 
         elif m.text:
-            await c.send_message(tcid, text=m.text.markdown, reply_to_message_id=rtmid)
+            await c.send_message(tcid, text=_clean_utf8(m.text.markdown), reply_to_message_id=rtmid)
             return "Sent."
         return "Unsupported message type."
     except Exception as e:
