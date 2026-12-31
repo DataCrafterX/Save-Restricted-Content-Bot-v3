@@ -50,6 +50,16 @@ def _clean_utf8(text):
     return str(text).encode("utf-16", "surrogatepass").decode("utf-16", "ignore")
 
 
+def _safe_markdown(text_obj):
+    """Safely extract markdown text, falling back to plain text if Pyrogram's parser crashes on emojis/math fonts."""
+    if not text_obj:
+        return ""
+    try:
+        return _clean_utf8(text_obj.markdown)
+    except Exception:
+        return _clean_utf8(str(text_obj))
+
+
 def sanitize(filename):
     filename = _clean_utf8(filename)
     return re.sub(r'[<>:"/\\|?*\']', "_", filename).strip(" .")[:255]
@@ -384,7 +394,7 @@ async def process_msg(c, u, m, d, lt, uid, i):
         )
 
         if has_downloadable_media:
-            orig_text = _clean_utf8(m.caption.markdown) if m.caption else ""
+            orig_text = _safe_markdown(m.caption)
             proc_text = await process_text_with_rules(settings_uid, orig_text)
             user_cap = _clean_utf8(await get_user_data_key(settings_uid, "caption", ""))
             if proc_text and user_cap:
@@ -395,7 +405,7 @@ async def process_msg(c, u, m, d, lt, uid, i):
                 ft = proc_text or None
             ft = _clean_utf8(ft) if ft else None
 
-            # Fast path: server-side copy for unrestricted public posts (0 bytes downloaded!)
+            # Fast path: server-side copy for unrestricted chats (0 bytes downloaded!)
             rename_tag = (await get_user_data_key(settings_uid, "rename_tag", "") or "").strip()
             has_word_rules = bool(
                 await get_user_data_key(settings_uid, "delete_words", [])
@@ -405,24 +415,21 @@ async def process_msg(c, u, m, d, lt, uid, i):
                 getattr(m, "has_protected_content", False)
             )
             if not is_protected and not custom_th and not rename_tag and not has_word_rules:
+                copy_kwargs = {"reply_to_message_id": rtmid}
+                # Only override caption when user actually set a custom caption; otherwise keep original verbatim.
+                if user_cap:
+                    copy_kwargs["caption"] = ft
                 copy_client = c if lt == "public" else u
                 if copy_client is not None:
                     try:
-                        await copy_client.copy_message(
-                            tcid,
-                            m.chat.id,
-                            m.id,
-                            caption=ft,
-                            reply_to_message_id=rtmid,
-                        )
+                        await copy_client.copy_message(tcid, m.chat.id, m.id, **copy_kwargs)
                         return "Copied (instant)."
                     except FloodWait as fw:
                         await asyncio.sleep(fw.value + 1)
-                        await copy_client.copy_message(
-                            tcid, m.chat.id, m.id, caption=ft, reply_to_message_id=rtmid
-                        )
+                        await copy_client.copy_message(tcid, m.chat.id, m.id, **copy_kwargs)
                         return "Copied (instant)."
-                    except Exception:
+                    except Exception as e:
+                        print(f"copy_message failed for msg {m.id}: {e}")
                         # Fall back to download/re-upload if copy fails
                         pass
 
@@ -621,7 +628,7 @@ async def process_msg(c, u, m, d, lt, uid, i):
             return "Done."
 
         elif m.text:
-            await c.send_message(tcid, text=_clean_utf8(m.text.markdown), reply_to_message_id=rtmid)
+            await c.send_message(tcid, text=_safe_markdown(m.text), reply_to_message_id=rtmid)
             return "Sent."
         return "Unsupported message type."
     except Exception as e:
@@ -775,7 +782,7 @@ async def _run_batch(m, uid, i, sid, n, lt):
                 await asyncio.sleep(delay)
 
         if last_idx + 1 == n:
-            if m.chat.id < 0 and success > 0 and failed == 0:
+            if m.chat.id < 0 and success > 0 and failed == 0 and empty == 0:
                 await _cleanup_status_if_channel(m, pt)
             else:
                 await pt.edit(
