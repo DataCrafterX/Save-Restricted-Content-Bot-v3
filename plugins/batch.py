@@ -156,10 +156,12 @@ async def get_msg(c, u, i, d, lt):
                     cache_key = (id(u), str(i))
                     chat_id = RESOLVED_CHATS.get(cache_key)
                     if chat_id is None:
-                        try:
-                            await u.join_chat(i)
-                        except Exception:
-                            pass
+                        if cache_key not in DIALOGS_LOADED:
+                            DIALOGS_LOADED.add(cache_key)
+                            try:
+                                await u.join_chat(i)
+                            except Exception:
+                                pass
                         chat = await u.get_chat(f"@{i}")
                         chat_id = chat.id
                         RESOLVED_CHATS[cache_key] = chat_id
@@ -402,23 +404,27 @@ async def process_msg(c, u, m, d, lt, uid, i):
             is_protected = bool(getattr(m.chat, "has_protected_content", False)) or bool(
                 getattr(m, "has_protected_content", False)
             )
-            if lt == "public" and not is_protected and not custom_th and not rename_tag and not has_word_rules:
-                try:
-                    await c.copy_message(
-                        tcid,
-                        m.chat.id,
-                        m.id,
-                        caption=ft,
-                        reply_to_message_id=rtmid,
-                    )
-                    return "Copied (instant)."
-                except FloodWait as fw:
-                    await asyncio.sleep(fw.value + 1)
-                    await c.copy_message(tcid, m.chat.id, m.id, caption=ft, reply_to_message_id=rtmid)
-                    return "Copied (instant)."
-                except Exception:
-                    # Fall back to download/re-upload if copy fails
-                    pass
+            if not is_protected and not custom_th and not rename_tag and not has_word_rules:
+                copy_client = c if lt == "public" else u
+                if copy_client is not None:
+                    try:
+                        await copy_client.copy_message(
+                            tcid,
+                            m.chat.id,
+                            m.id,
+                            caption=ft,
+                            reply_to_message_id=rtmid,
+                        )
+                        return "Copied (instant)."
+                    except FloodWait as fw:
+                        await asyncio.sleep(fw.value + 1)
+                        await copy_client.copy_message(
+                            tcid, m.chat.id, m.id, caption=ft, reply_to_message_id=rtmid
+                        )
+                        return "Copied (instant)."
+                    except Exception:
+                        # Fall back to download/re-upload if copy fails
+                        pass
 
             st = time.time()
             p = await c.send_message(d, "Downloading...")
@@ -678,6 +684,10 @@ async def _run_single(m, uid, i, d, lt):
 
 async def _run_batch(m, uid, i, sid, n, lt):
     success = 0
+    empty = 0
+    failed = 0
+    last_note = "Starting..."
+    last_status_edit = 0.0
     pt = await m.reply_text("Processing batch...")
     ubot = await get_ubot(uid)
     uc = await get_uclient(uid)
@@ -698,17 +708,36 @@ async def _run_batch(m, uid, i, sid, n, lt):
         },
     )
 
+    async def _update_status(curr_idx, mid_val, force=False):
+        nonlocal last_status_edit
+        now = time.monotonic()
+        if not force and (now - last_status_edit) < 3.5:
+            return
+        last_status_edit = now
+        try:
+            await pt.edit(
+                f"⏳ **Batch {curr_idx}/{n}** (msg `#{mid_val}`)\n"
+                f"✅ Saved: `{success}` | ⏭ Empty: `{empty}` | ⚠️ Failed: `{failed}`\n"
+                f"ℹ️ {last_note}"
+            )
+        except Exception:
+            pass
+
     last_idx = -1
     try:
         for j in range(n):
             if should_cancel(uid):
-                await pt.edit(f"Cancelled at {j}/{n}. Success: {success}")
+                await pt.edit(
+                    f"Cancelled at {j}/{n}.\n"
+                    f"✅ Saved: `{success}` | ⏭ Empty: `{empty}` | ⚠️ Failed: `{failed}`"
+                )
                 break
 
             last_idx = j
             await update_batch_progress(uid, j, success)
             mid = int(sid) + j
             res = ""
+            msg = None
 
             try:
                 msg = await get_msg(ubot, uc, i, mid, lt)
@@ -716,23 +745,44 @@ async def _run_batch(m, uid, i, sid, n, lt):
                     res = await process_msg(ubot, uc, msg, str(m.chat.id), lt, uid, i)
                     if "Done" in res or "Sent" in res or "Copied" in res:
                         success += 1
+                        last_note = res
+                    else:
+                        failed += 1
+                        last_note = f"msg #{mid}: {res}"
+                        print(f"Batch msg #{mid} skipped/failed: {res}")
+                else:
+                    empty += 1
+                    last_note = f"msg #{mid}: empty/deleted"
             except FloodWait as fw:
+                failed += 1
+                last_note = f"FloodWait {fw.value}s at msg #{mid}"
+                await _update_status(j + 1, mid, force=True)
                 await asyncio.sleep(fw.value + 1)
             except Exception as e:
-                try:
-                    await pt.edit(f"{j + 1}/{n}: Error - {str(e)[:50]}")
-                except Exception:
-                    pass
+                failed += 1
+                last_note = f"msg #{mid}: {str(e)[:50]}"
+                print(f"Batch error at msg #{mid}: {e}")
+
+            await _update_status(j + 1, mid)
 
             if j + 1 < n:
-                delay = 0.5 if ("Copied" in res or "Sent" in res) else 1.5
+                if msg is None:
+                    delay = 0.15
+                elif "Copied" in res or "Sent" in res:
+                    delay = 0.5
+                else:
+                    delay = 1.5
                 await asyncio.sleep(delay)
 
         if last_idx + 1 == n:
-            if m.chat.id < 0:
+            if m.chat.id < 0 and success > 0 and failed == 0:
                 await _cleanup_status_if_channel(m, pt)
             else:
-                await m.reply_text(f"Batch completed ✅ Success: {success}/{n}")
+                await pt.edit(
+                    f"Batch completed ✅\n"
+                    f"✅ Saved: `{success}/{n}` | ⏭ Empty: `{empty}` | ⚠️ Failed: `{failed}`\n"
+                    f"ℹ️ {last_note}"
+                )
     finally:
         await remove_active_batch(uid)
         Z.pop(uid, None)
